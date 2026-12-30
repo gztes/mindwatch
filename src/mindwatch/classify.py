@@ -1,10 +1,12 @@
-"""Sort every save into signal vs noise with a local model (Ollama)."""
+"""Sort every save into signal vs noise with Gemini or a local model (Ollama)."""
 
 import json
 import time
 from pathlib import Path
 
 import httpx
+
+from mindwatch.gemini import generate_json, make_client
 
 OLLAMA = "http://localhost:11434"
 
@@ -104,28 +106,16 @@ def classify_batch(items: list[dict], model: str, client: httpx.Client) -> list[
     return parse_labels(r.json()["message"]["content"], items)
 
 
-CLAUDE_FORMAT = (
-    '\n\nReply with ONLY a JSON object, no prose, shaped like: '
-    '{"labels": [{"i": 0, "cat": "ml", "score": 7, "why": "..."}]}. One entry per item.'
-)
-
-
-def classify_batch_claude(items: list[dict], model: str) -> list[dict]:
-    """Headless Claude Code (`claude -p`): uses the user's existing subscription, no API key."""
-    import subprocess
-
-    proc = subprocess.run(
-        ["claude", "-p", "--model", model, "--output-format", "json"],
-        input=build_prompt(items) + CLAUDE_FORMAT,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=600,
-    )
-    if proc.returncode != 0:
-        print(f"    claude failed: {proc.stderr[:200]}", flush=True)
+def classify_batch_gemini(items: list[dict], model: str, client=None) -> list[dict]:
+    data = generate_json(build_prompt(items), model, SCHEMA, client=client)
+    if not data:
         return []
-    return parse_labels(json.loads(proc.stdout).get("result", ""), items)
+    labels = parse_labels(json.dumps(data), items)
+    if labels:
+        return labels
+    # Valid JSON with no usable labels: one more generation pass.
+    data = generate_json(build_prompt(items), model, SCHEMA, client=client)
+    return parse_labels(json.dumps(data), items) if data else []
 
 
 def run(
@@ -134,7 +124,7 @@ def run(
     model: str,
     batch: int = 10,
     limit: int | None = None,
-    backend: str = "ollama",
+    backend: str = "gemini",
     workers: int = 1,
 ) -> None:
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -146,12 +136,15 @@ def run(
     todo = [r for r in rows if r["id"] not in done][:limit]
     print(f"{len(done)} already labelled, {len(todo)} to go with {backend}:{model}")
 
-    client = httpx.Client(timeout=600)
+    ollama = httpx.Client(timeout=600)
+    gemini = make_client() if backend == "gemini" and todo else None
 
     def do(chunk: list[dict]) -> list[dict]:
-        if backend == "claude":
-            return classify_batch_claude(chunk, model)
-        return classify_batch(chunk, model, client)
+        if backend == "gemini":
+            return classify_batch_gemini(chunk, model, gemini)
+        if backend == "ollama":
+            return classify_batch(chunk, model, ollama)
+        raise ValueError(f"unknown backend: {backend}")
 
     chunks = [todo[s : s + batch] for s in range(0, len(todo), batch)]
     t0, n = time.time(), 0
