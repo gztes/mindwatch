@@ -8,6 +8,8 @@ import random
 import time
 from typing import Any
 
+import httpx
+import httpx2
 from dotenv import load_dotenv
 from google import genai
 from google.genai import errors, types
@@ -17,6 +19,9 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 MAX_ATTEMPTS = 6
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+REQUEST_TIMEOUT_MS = 600_000  # same 10-minute cap as the old Claude subprocess calls
+# google-genai 3.12 talks HTTP through httpx2; those errors are not OSError/TimeoutError.
+NETWORK_ERRORS = (OSError, TimeoutError, httpx.RequestError, httpx2.RequestError)
 
 
 def require_api_key() -> str:
@@ -30,7 +35,10 @@ def require_api_key() -> str:
 
 
 def make_client() -> genai.Client:
-    return genai.Client(api_key=require_api_key())
+    return genai.Client(
+        api_key=require_api_key(),
+        http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_MS),
+    )
 
 
 def parse_json_object(raw: str) -> dict | None:
@@ -91,7 +99,7 @@ def generate_json(
             print(f"    gemini {exc.code}, retrying ({attempt + 1}/{MAX_ATTEMPTS})", flush=True)
             _backoff(attempt, _retry_after_seconds(exc))
             continue
-        except (OSError, TimeoutError) as exc:
+        except NETWORK_ERRORS as exc:
             last_problem = str(exc)
             if attempt == MAX_ATTEMPTS - 1:
                 print(f"    gemini failed: {last_problem}", flush=True)

@@ -1,10 +1,18 @@
 import json
 
+import httpx2
 import pytest
 from google.genai.errors import ClientError
 
 from mindwatch.classify import SCHEMA, classify_batch_gemini
-from mindwatch.gemini import DEFAULT_MODEL, generate_json, parse_json_object, require_api_key
+from mindwatch.gemini import (
+    DEFAULT_MODEL,
+    REQUEST_TIMEOUT_MS,
+    generate_json,
+    make_client,
+    parse_json_object,
+    require_api_key,
+)
 from mindwatch.watch import EXTRACT_SCHEMA, extract
 
 
@@ -75,6 +83,34 @@ def test_generate_json_retries_rate_limit(monkeypatch):
     client = FakeClient([err, FakeResponse('{"ok": true}')])
     assert generate_json("prompt", DEFAULT_MODEL, {"type": "object"}, client=client) == {"ok": True}
     assert len(client.models.calls) == 2
+
+
+def test_generate_json_retries_httpx2_timeout(monkeypatch):
+    monkeypatch.setattr("mindwatch.gemini.time.sleep", lambda *_: None)
+    client = FakeClient([httpx2.TimeoutException("stalled"), FakeResponse('{"ok": true}')])
+    assert generate_json("prompt", DEFAULT_MODEL, {"type": "object"}, client=client) == {"ok": True}
+    assert len(client.models.calls) == 2
+
+
+def test_generate_json_retries_httpx2_connect_error(monkeypatch):
+    monkeypatch.setattr("mindwatch.gemini.time.sleep", lambda *_: None)
+    client = FakeClient([httpx2.ConnectError("refused"), FakeResponse('{"ok": true}')])
+    assert generate_json("prompt", DEFAULT_MODEL, {"type": "object"}, client=client) == {"ok": True}
+    assert len(client.models.calls) == 2
+
+
+def test_make_client_sets_request_timeout(monkeypatch):
+    captured = {}
+
+    class Dummy:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr("mindwatch.gemini.genai.Client", Dummy)
+    make_client()
+    assert captured["api_key"] == "test-key"
+    assert captured["http_options"].timeout == REQUEST_TIMEOUT_MS
 
 
 def test_generate_json_gives_up_on_non_retryable_error(monkeypatch):
