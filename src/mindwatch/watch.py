@@ -1,9 +1,9 @@
 """Actually watch the best saves: download audio, transcribe locally, extract what matters."""
 
-import json
 import subprocess
 from pathlib import Path
 
+from mindwatch.gemini import DEFAULT_MODEL, generate_json
 from mindwatch.report import clean_url
 
 VIDEO_TYPES = {"YouTubeVideo", "InstagramReel", "TikTokPost", "Video", "XPost"}
@@ -72,19 +72,25 @@ def extraction_prompt(item: dict, transcript: str) -> str:
     )
 
 
-def extract(item: dict, transcript: str, model: str = "haiku") -> dict | None:
-    proc = subprocess.run(
-        ["claude", "-p", "--model", model, "--output-format", "json"],
-        input=extraction_prompt(item, transcript),
-        capture_output=True, text=True, encoding="utf-8", timeout=600,
-    )
-    if proc.returncode != 0:
+EXTRACT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "tldr": {"type": "string"},
+        "tools": {"type": "array", "items": {"type": "string"}},
+        "repos": {"type": "array", "items": {"type": "string"}},
+        "steps": {"type": "array", "items": {"type": "string"}},
+        "claims": {"type": "array", "items": {"type": "string"}},
+        "verdict": {"type": "string"},
+    },
+    "required": ["tldr", "tools", "repos", "steps", "claims", "verdict"],
+}
+
+
+def extract(item: dict, transcript: str, model: str = DEFAULT_MODEL, client=None) -> dict | None:
+    data = generate_json(extraction_prompt(item, transcript), model, EXTRACT_SCHEMA, client=client)
+    if not data:
         return None
-    raw = json.loads(proc.stdout).get("result", "")
-    try:
-        return json.loads(raw[raw.find("{") : raw.rfind("}") + 1])
-    except (json.JSONDecodeError, ValueError):
-        return None
+    return data
 
 
 def note_md(item: dict, x: dict) -> str:
@@ -103,7 +109,14 @@ def note_md(item: dict, x: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run(rows: list[dict], data: Path, n: int, min_score: int, cookies: str | None) -> None:
+def run(
+    rows: list[dict],
+    data: Path,
+    n: int,
+    min_score: int,
+    cookies: str | None,
+    model: str = DEFAULT_MODEL,
+) -> None:
     out_dir = data / "watched"
     out_dir.mkdir(parents=True, exist_ok=True)
     done = {p.stem for p in out_dir.glob("*.md")}
@@ -121,7 +134,7 @@ def run(rows: list[dict], data: Path, n: int, min_score: int, cookies: str | Non
             (out_dir / f"{item['id']}.md").write_text(note_md(item, x), encoding="utf-8")
             print("    no speech, flagged for a manual look")
             continue
-        x = extract(item, text)
+        x = extract(item, text, model=model)
         if not x:
             print("    extraction failed")
             continue

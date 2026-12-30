@@ -8,6 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from mindwatch.client import MyMind, slim
+from mindwatch.gemini import DEFAULT_MODEL
 
 DATA = Path("data")
 
@@ -35,7 +36,7 @@ def cmd_export(args: argparse.Namespace) -> None:
 def cmd_classify(args: argparse.Namespace) -> None:
     from mindwatch.classify import run
 
-    model = args.model or ("haiku" if args.backend == "claude" else "qwen3:4b")
+    model = args.model or (DEFAULT_MODEL if args.backend == "gemini" else "qwen3:4b")
     run(DATA / "saves.jsonl", DATA / "labels.jsonl", model, args.batch, args.limit, args.backend, args.workers)
 
 
@@ -59,7 +60,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
     from mindwatch.watch import run
 
     rows = join(load(DATA / "saves.jsonl"), load(DATA / "labels.jsonl"))
-    run(rows, DATA, args.n, args.min_score, args.cookies)
+    run(rows, DATA, args.n, args.min_score, args.cookies, model=args.model or DEFAULT_MODEL)
 
 
 def cmd_label(args: argparse.Namespace) -> None:
@@ -117,12 +118,13 @@ def cmd_eval(args: argparse.Namespace) -> None:
 
 def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows console defaults to cp1252
+    load_dotenv()
     p = argparse.ArgumentParser(prog="mindwatch")
     sub = p.add_subparsers(required=True)
     sub.add_parser("export", help="pull every save from mymind into data/saves.jsonl").set_defaults(func=cmd_export)
-    c = sub.add_parser("classify", help="label every save as signal or noise with a local model")
-    c.add_argument("--backend", choices=["ollama", "claude"], default="ollama")
-    c.add_argument("--model", default=None, help="default: qwen3:4b (ollama) or haiku (claude)")
+    c = sub.add_parser("classify", help="label every save as signal or noise")
+    c.add_argument("--backend", choices=["gemini", "ollama"], default="gemini")
+    c.add_argument("--model", default=None, help="default: gemini-3.5-flash-lite (gemini) or qwen3:4b (ollama)")
     c.add_argument("--batch", type=int, default=10)
     c.add_argument("--workers", type=int, default=1)
     c.add_argument("--limit", type=int, default=None)
@@ -134,6 +136,7 @@ def main() -> None:
     w.add_argument("-n", type=int, default=10)
     w.add_argument("--min-score", type=int, default=8)
     w.add_argument("--cookies", default=None, help="cookies.txt for Instagram (YouTube needs none)")
+    w.add_argument("--model", default=None, help="Gemini model id (default: gemini-3.5-flash-lite)")
     w.set_defaults(func=cmd_watch)
     lb = sub.add_parser("label", help="hand-label a stratified sample of 50 saves in your browser")
     lb.add_argument("--seed", type=int, default=0)
